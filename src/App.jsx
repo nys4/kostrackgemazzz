@@ -1,3 +1,4 @@
+
 import { db, auth } from "./firebase/firebaseConfig";
 
 import {
@@ -20,6 +21,25 @@ import {
 
 import React, { useEffect, useMemo, useState } from "react";
 import "./App.css";
+
+
+// Mengambil digit saja agar nilai yang disimpan tetap berupa angka.
+const getNominalDigits = (value) =>
+  String(value ?? "").replace(/\D/g, "");
+
+// Menampilkan nominal dengan pemisah ribuan Indonesia.
+const formatNominalInput = (value) => {
+  const digits = getNominalDigits(value);
+  return digits
+    ? new Intl.NumberFormat("id-ID", {
+        maximumFractionDigits: 0,
+      }).format(Number(digits))
+    : "";
+};
+
+// Mengubah nilai input berformat menjadi angka sebelum disimpan.
+const parseNominalInput = (value) =>
+  Number(getNominalDigits(value) || 0);
 
 export default function App() {
   const [page, setPage] = useState("dashboard");
@@ -67,6 +87,18 @@ export default function App() {
     priority: "Kebutuhan",
   });
 
+  // Form dan hasil prediksi Linear Regression dari API Flask
+  const [aiForm, setAiForm] = useState({
+    age: "",
+    monthly_income: "",
+    financial_aid: "",
+    tuition: "",
+  });
+
+  const [aiPrediction, setAiPrediction] = useState(null);
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState("");
+
   const categories = [
     "Makan & Minum",
     "Transportasi",
@@ -78,7 +110,14 @@ export default function App() {
     "Lainnya",
   ];
 
-  const moods = ["Senang", "Stres", "Lapar", "Ikut Teman", "Bosan", "Biasa"];
+  const moods = [
+    "Senang",
+    "Stres",
+    "Lapar",
+    "Ikut Teman",
+    "Bosan",
+    "Biasa",
+  ];
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
@@ -191,23 +230,103 @@ export default function App() {
     }).format(number || 0);
   };
 
+  // Mengirim data profil mahasiswa ke API Flask
+  const handleAiPrediction = async (e) => {
+    e.preventDefault();
+
+    setAiError("");
+    setAiPrediction(null);
+
+    const requiredFields = [
+      "age",
+      "monthly_income",
+      "financial_aid",
+      "tuition",
+    ];
+
+    const hasEmptyField = requiredFields.some(
+      (field) => aiForm[field] === ""
+    );
+
+    if (hasEmptyField) {
+      setAiError(
+        "Lengkapi semua data profil keuangan terlebih dahulu."
+      );
+      return;
+    }
+
+    const payload = {};
+
+    for (const field of requiredFields) {
+      const value = Number(aiForm[field]);
+
+      if (!Number.isFinite(value) || value < 0) {
+        setAiError(
+          "Semua nilai harus berupa angka nol atau lebih."
+        );
+        return;
+      }
+
+      payload[field] = value;
+    }
+
+    setAiLoading(true);
+
+    try {
+      const response = await fetch(
+        "http://127.0.0.1:5000/predict",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(payload),
+        }
+      );
+
+      const result = await response.json();
+
+      if (!response.ok) {
+        throw new Error(
+          result.error || "Gagal menghitung estimasi AI."
+        );
+      }
+
+      setAiPrediction(result);
+    } catch (error) {
+      setAiError(
+        error.message.includes("Failed to fetch")
+          ? "Tidak dapat terhubung ke API. Pastikan Flask berjalan di http://127.0.0.1:5000."
+          : error.message
+      );
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
   const totalIncome = useMemo(() => {
     return transactions
       .filter((item) => item.type === "income")
-      .reduce((total, item) => total + Number(item.amount), 0);
+      .reduce(
+        (total, item) => total + Number(item.amount),
+        0
+      );
   }, [transactions]);
 
   const totalExpense = useMemo(() => {
     return transactions
       .filter((item) => item.type === "expense")
-      .reduce((total, item) => total + Number(item.amount), 0);
+      .reduce(
+        (total, item) => total + Number(item.amount),
+        0
+      );
   }, [transactions]);
 
   const balance = totalIncome - totalExpense;
+
   const totalBudget = budgets.reduce(
     (sum, item) => sum + Number(item.limit),
     0
-
   );
 
   const remainingBudget = balance - totalBudget;
@@ -216,8 +335,15 @@ export default function App() {
     return categories
       .map((category) => {
         const total = transactions
-          .filter((item) => item.type === "expense" && item.category === category)
-          .reduce((sum, item) => sum + Number(item.amount), 0);
+          .filter(
+            (item) =>
+              item.type === "expense" &&
+              item.category === category
+          )
+          .reduce(
+            (sum, item) => sum + Number(item.amount),
+            0
+          );
 
         return { category, total };
       })
@@ -226,39 +352,16 @@ export default function App() {
 
   const biggestCategory = useMemo(() => {
     if (expenseByCategory.length === 0) return null;
-    return [...expenseByCategory].sort((a, b) => b.total - a.total)[0];
+
+    return [...expenseByCategory].sort(
+      (a, b) => b.total - a.total
+    )[0];
   }, [expenseByCategory]);
 
-  const prediction = useMemo(() => {
-    const today = new Date();
-    const totalDays = new Date(today.getFullYear(), today.getMonth() + 1, 0).getDate();
-    const currentDay = today.getDate();
-    const remainingDays = totalDays - currentDay;
-    const dailySafeLimit = remainingDays > 0 ? balance / remainingDays : balance;
-    const dailyAverageExpense = currentDay > 0 ? totalExpense / currentDay : 0;
-
-    let status = "Aman sampai akhir bulan";
-    let className = "green";
-
-    if (dailyAverageExpense > dailySafeLimit && totalExpense > 0) {
-      status = "Berisiko habis sebelum akhir bulan";
-      className = "red";
-    } else if (dailyAverageExpense > dailySafeLimit * 0.75 && totalExpense > 0) {
-      status = "Perlu mulai hemat";
-      className = "yellow";
-    }
-
-    return {
-      status,
-      className,
-      remainingDays,
-      dailySafeLimit,
-      dailyAverageExpense,
-    };
-  }, [balance, totalExpense]);
-
   const savingTip = useMemo(() => {
-    if (!biggestCategory) return "Belum ada pengeluaran. Pertahankan kebiasaan hemat kamu.";
+    if (!biggestCategory) {
+      return "Belum ada pengeluaran. Pertahankan kebiasaan hemat kamu.";
+    }
 
     if (biggestCategory.category === "Makan & Minum") {
       return "Pengeluaran makan cukup besar. Coba masak sendiri 2 sampai 3 kali seminggu.";
@@ -280,7 +383,9 @@ export default function App() {
   }, [biggestCategory]);
 
   const impulsiveAlert = useMemo(() => {
-    const expenseTransactions = transactions.filter((item) => item.type === "expense");
+    const expenseTransactions = transactions.filter(
+      (item) => item.type === "expense"
+    );
 
     if (expenseTransactions.length === 0) {
       return {
@@ -289,12 +394,20 @@ export default function App() {
       };
     }
 
-    const biggestTransaction = [...expenseTransactions].sort((a, b) => b.amount - a.amount)[0];
+    const biggestTransaction = [...expenseTransactions].sort(
+      (a, b) => b.amount - a.amount
+    )[0];
+
     const biggestCategoryPercent = biggestCategory
-      ? Math.round((biggestCategory.total / totalExpense) * 100)
+      ? Math.round(
+          (biggestCategory.total / totalExpense) * 100
+        )
       : 0;
+
     const biggestTransactionPercent = balance > 0
-      ? Math.round((biggestTransaction.amount / balance) * 100)
+      ? Math.round(
+          (biggestTransaction.amount / balance) * 100
+        )
       : 100;
 
     if (biggestTransactionPercent >= 25) {
@@ -315,7 +428,12 @@ export default function App() {
       message: "Pengeluaran masih terlihat aman. Belum ada tanda impulsif yang tinggi.",
       detail: "Dari data transaksi saat ini, belum ada kategori atau transaksi yang terlalu dominan.",
     };
-  }, [transactions, balance, totalExpense, biggestCategory]);
+  }, [
+    transactions,
+    balance,
+    totalExpense,
+    biggestCategory,
+  ]);
 
   const topMoodData = useMemo(() => {
     const moodTotals = {};
@@ -361,48 +479,74 @@ export default function App() {
   const addIncome = async (e) => {
     e.preventDefault();
 
-    if (!incomeForm.name || !incomeForm.amount || !incomeForm.date) return;
+    if (
+      !incomeForm.name ||
+      !incomeForm.amount ||
+      !incomeForm.date
+    ) return;
 
     const newTransaction = {
       userId: user.uid,
       id: Date.now(),
       type: "income",
       name: incomeForm.name,
-      amount: Number(incomeForm.amount),
+      amount: parseNominalInput(incomeForm.amount),
       category: "Pemasukan",
       date: incomeForm.date,
       mood: "-",
       note: incomeForm.note,
     };
 
-    const docRef = await addDoc(collection(db, "transactions"), newTransaction);
+    const docRef = await addDoc(
+      collection(db, "transactions"),
+      newTransaction
+    );
 
-    setTransactions([{ firebaseId: docRef.id, ...newTransaction }, ...transactions]);
+    setTransactions([
+      { firebaseId: docRef.id, ...newTransaction },
+      ...transactions,
+    ]);
 
-    setIncomeForm({ name: "", amount: "", date: "", note: "" });
+    setIncomeForm({
+      name: "",
+      amount: "",
+      date: "",
+      note: "",
+    });
+
     setPage("dashboard");
   };
 
   const addExpense = async (e) => {
     e.preventDefault();
 
-    if (!expenseForm.name || !expenseForm.amount || !expenseForm.date) return;
+    if (
+      !expenseForm.name ||
+      !expenseForm.amount ||
+      !expenseForm.date
+    ) return;
 
     const newTransaction = {
       userId: user.uid,
       id: Date.now(),
       type: "expense",
       name: expenseForm.name,
-      amount: Number(expenseForm.amount),
+      amount: parseNominalInput(expenseForm.amount),
       category: expenseForm.category,
       date: expenseForm.date,
       mood: expenseForm.mood,
       note: expenseForm.note,
     };
 
-    const docRef = await addDoc(collection(db, "transactions"), newTransaction);
+    const docRef = await addDoc(
+      collection(db, "transactions"),
+      newTransaction
+    );
 
-    setTransactions([{ firebaseId: docRef.id, ...newTransaction }, ...transactions]);
+    setTransactions([
+      { firebaseId: docRef.id, ...newTransaction },
+      ...transactions,
+    ]);
 
     setExpenseForm({
       name: "",
@@ -418,17 +562,22 @@ export default function App() {
 
   const deleteTransaction = async (item) => {
     if (item.firebaseId) {
-      await deleteDoc(doc(db, "transactions", item.firebaseId));
+      await deleteDoc(
+        doc(db, "transactions", item.firebaseId)
+      );
     }
 
-    setTransactions(transactions.filter((trx) => trx.id !== item.id));
+    setTransactions(
+      transactions.filter((trx) => trx.id !== item.id)
+    );
   };
 
   const addBudget = async (e) => {
     e.preventDefault();
 
-    if (!budgetForm.category || !budgetForm.limit)
+    if (!budgetForm.category || !budgetForm.limit) {
       return;
+    }
 
     if (editingBudget) {
       const budgetToEdit = budgets.find(
@@ -437,13 +586,9 @@ export default function App() {
 
       if (budgetToEdit?.firebaseId) {
         await updateDoc(
-          doc(
-            db,
-            "budgets",
-            budgetToEdit.firebaseId
-          ),
+          doc(db, "budgets", budgetToEdit.firebaseId),
           {
-            limit: Number(budgetForm.limit),
+            limit: parseNominalInput(budgetForm.limit),
           }
         );
       }
@@ -452,9 +597,9 @@ export default function App() {
         budgets.map((item) =>
           item.id === editingBudget
             ? {
-              ...item,
-              limit: Number(budgetForm.limit),
-            }
+                ...item,
+                limit: parseNominalInput(budgetForm.limit),
+              }
             : item
         )
       );
@@ -462,8 +607,7 @@ export default function App() {
       setEditingBudget(null);
     } else {
       const existingBudget = budgets.find(
-        (item) =>
-          item.category === budgetForm.category
+        (item) => item.category === budgetForm.category
       );
 
       if (existingBudget) {
@@ -475,7 +619,7 @@ export default function App() {
         userId: user.uid,
         id: Date.now(),
         category: budgetForm.category,
-        limit: Number(budgetForm.limit),
+        limit: parseNominalInput(budgetForm.limit),
       };
 
       const docRef = await addDoc(
@@ -498,10 +642,7 @@ export default function App() {
     });
   };
 
-  const deleteBudget = async (
-    id,
-    firebaseId
-  ) => {
+  const deleteBudget = async (id, firebaseId) => {
     if (firebaseId) {
       await deleteDoc(
         doc(db, "budgets", firebaseId)
@@ -509,45 +650,49 @@ export default function App() {
     }
 
     setBudgets(
-      budgets.filter(
-        (budget) => budget.id !== id
-      )
+      budgets.filter((budget) => budget.id !== id)
     );
   };
 
   const addWishlist = async (e) => {
     e.preventDefault();
 
-    if (!wishlistForm.name || !wishlistForm.price) return;
+    if (!wishlistForm.name || !wishlistForm.price) {
+      return;
+    }
 
     const sameItem = wishlist.find(
       (item) =>
         item.name.toLowerCase().trim() ===
-        wishlistForm.name.toLowerCase().trim() &&
-        Number(item.price) === Number(wishlistForm.price)
+          wishlistForm.name.toLowerCase().trim() &&
+        Number(item.price) === parseNominalInput(wishlistForm.price)
     );
 
     if (sameItem) {
       const newSaved = Math.min(
-        Number(sameItem.saved) + Number(wishlistForm.saved || 0),
+        Number(sameItem.saved) +
+          parseNominalInput(wishlistForm.saved),
         Number(sameItem.price)
       );
 
       if (sameItem.firebaseId) {
-        await updateDoc(doc(db, "wishlists", sameItem.firebaseId), {
-          saved: newSaved,
-          priority: wishlistForm.priority,
-        });
+        await updateDoc(
+          doc(db, "wishlists", sameItem.firebaseId),
+          {
+            saved: newSaved,
+            priority: wishlistForm.priority,
+          }
+        );
       }
 
       setWishlist(
         wishlist.map((item) =>
           item.id === sameItem.id
             ? {
-              ...item,
-              saved: newSaved,
-              priority: wishlistForm.priority,
-            }
+                ...item,
+                saved: newSaved,
+                priority: wishlistForm.priority,
+              }
             : item
         )
       );
@@ -556,8 +701,8 @@ export default function App() {
         userId: user.uid,
         id: Date.now(),
         name: wishlistForm.name,
-        price: Number(wishlistForm.price),
-        saved: Number(wishlistForm.saved || 0),
+        price: parseNominalInput(wishlistForm.price),
+        saved: parseNominalInput(wishlistForm.saved),
         priority: wishlistForm.priority,
       };
 
@@ -585,10 +730,14 @@ export default function App() {
 
   const deleteWishlist = async (id, firebaseId) => {
     if (firebaseId) {
-      await deleteDoc(doc(db, "wishlists", firebaseId));
+      await deleteDoc(
+        doc(db, "wishlists", firebaseId)
+      );
     }
 
-    setWishlist(wishlist.filter((item) => item.id !== id));
+    setWishlist(
+      wishlist.filter((item) => item.id !== id)
+    );
   };
 
   if (!user) {
@@ -618,7 +767,12 @@ export default function App() {
             balance={balance}
             remainingBudget={remainingBudget}
             expenseByCategory={expenseByCategory}
-            prediction={prediction}
+            aiForm={aiForm}
+            setAiForm={setAiForm}
+            aiPrediction={aiPrediction}
+            aiLoading={aiLoading}
+            aiError={aiError}
+            handleAiPrediction={handleAiPrediction}
             savingTip={savingTip}
             impulsiveAlert={impulsiveAlert}
             topMood={topMoodData}
@@ -709,7 +863,10 @@ function AuthPage({
             type="email"
             value={authForm.email}
             onChange={(e) =>
-              setAuthForm({ ...authForm, email: e.target.value })
+              setAuthForm({
+                ...authForm,
+                email: e.target.value,
+              })
             }
             placeholder="Masukkan email"
           />
@@ -719,7 +876,10 @@ function AuthPage({
             type="password"
             value={authForm.password}
             onChange={(e) =>
-              setAuthForm({ ...authForm, password: e.target.value })
+              setAuthForm({
+                ...authForm,
+                password: e.target.value,
+              })
             }
             placeholder="Masukkan password"
           />
@@ -731,7 +891,9 @@ function AuthPage({
 
         <button
           className="switch-auth-btn"
-          onClick={() => setAuthMode(isLogin ? "register" : "login")}
+          onClick={() =>
+            setAuthMode(isLogin ? "register" : "login")
+          }
         >
           {isLogin
             ? "Belum punya akun? Register"
@@ -766,7 +928,11 @@ function Sidebar({ page, setPage }) {
         {menus.map((menu) => (
           <button
             key={menu.id}
-            className={page === menu.id ? "menu-item active" : "menu-item"}
+            className={
+              page === menu.id
+                ? "menu-item active"
+                : "menu-item"
+            }
             onClick={() => setPage(menu.id)}
           >
             <span>{menu.icon}</span>
@@ -808,7 +974,12 @@ function Dashboard({
   balance,
   remainingBudget,
   expenseByCategory,
-  prediction,
+  aiForm,
+  setAiForm,
+  aiPrediction,
+  aiLoading,
+  aiError,
+  handleAiPrediction,
   savingTip,
   topMood,
   transactions,
@@ -863,7 +1034,9 @@ function Dashboard({
   const impulseRemaining = balance - totalImpulse;
 
   const impulsePercent =
-    balance > 0 ? (totalImpulse / balance) * 100 : 0;
+    balance > 0
+      ? (totalImpulse / balance) * 100
+      : 0;
 
   let impulseStatus = "Aman ✅";
 
@@ -874,12 +1047,14 @@ function Dashboard({
   }
 
   const addImpulseItem = () => {
-    if (!impulseForm.itemName || !impulseForm.itemPrice) return;
+    if (!impulseForm.itemName || !impulseForm.itemPrice) {
+      return;
+    }
 
     const newItem = {
       id: Date.now(),
       name: impulseForm.itemName,
-      price: Number(impulseForm.itemPrice),
+      price: parseNominalInput(impulseForm.itemPrice),
     };
 
     setImpulseCart([...impulseCart, newItem]);
@@ -891,28 +1066,41 @@ function Dashboard({
   };
 
   const deleteImpulseItem = (id) => {
-    setImpulseCart(impulseCart.filter((item) => item.id !== id));
+    setImpulseCart(
+      impulseCart.filter((item) => item.id !== id)
+    );
   };
 
   const donutGradient =
     expenseByCategory.length > 0 && totalExpense > 0
       ? `conic-gradient(${expenseByCategory
-        .map((item, index) => {
-          const previousTotal = expenseByCategory
-            .slice(0, index)
-            .reduce((sum, cat) => sum + Number(cat.total), 0);
+          .map((item, index) => {
+            const previousTotal = expenseByCategory
+              .slice(0, index)
+              .reduce(
+                (sum, cat) => sum + Number(cat.total),
+                0
+              );
 
-          const start = (previousTotal / totalExpense) * 100;
-          const end =
-            ((previousTotal + Number(item.total)) / totalExpense) * 100;
+            const start =
+              (previousTotal / totalExpense) * 100;
 
-          return `${categoryColors[item.category] || "#94a3b8"} ${start}% ${end}%`;
-        })
-        .join(", ")})`
+            const end =
+              ((previousTotal + Number(item.total)) /
+                totalExpense) *
+              100;
+
+            return `${
+              categoryColors[item.category] || "#94a3b8"
+            } ${start}% ${end}%`;
+          })
+          .join(", ")})`
       : "#e5e7eb";
 
   const addChallenge = () => {
-    if (!challengeForm.title || !challengeForm.target) return;
+    if (!challengeForm.title || !challengeForm.target) {
+      return;
+    }
 
     const newChallenge = {
       id: Date.now(),
@@ -933,13 +1121,19 @@ function Dashboard({
   const completeChallengeDay = (id) => {
     setChallenges(
       challenges.map((challenge) => {
-        if (challenge.id === id && challenge.progress < challenge.target) {
+        if (
+          challenge.id === id &&
+          challenge.progress < challenge.target
+        ) {
           const newProgress = challenge.progress + 1;
 
           return {
             ...challenge,
             progress: newProgress,
-            status: newProgress >= challenge.target ? "Selesai" : "Berjalan",
+            status:
+              newProgress >= challenge.target
+                ? "Selesai"
+                : "Berjalan",
           };
         }
 
@@ -952,24 +1146,59 @@ function Dashboard({
     setChallenges(
       challenges.map((challenge) =>
         challenge.id === id
-          ? { ...challenge, progress: 0, status: "Berjalan" }
+          ? {
+              ...challenge,
+              progress: 0,
+              status: "Berjalan",
+            }
           : challenge
       )
     );
   };
 
   const deleteChallenge = (id) => {
-    setChallenges(challenges.filter((challenge) => challenge.id !== id));
+    setChallenges(
+      challenges.filter(
+        (challenge) => challenge.id !== id
+      )
+    );
   };
 
   return (
     <div className="dashboard-layout">
       <section className="content-left">
         <div className="summary-grid">
-          <SummaryCard title="Saldo Saat Ini" value={formatRupiah(balance)} text="Dari total pemasukan bulan ini" color="purple" icon="👛" />
-          <SummaryCard title="Total Pemasukan" value={formatRupiah(totalIncome)} text="Bulan ini" color="green" icon="📈" />
-          <SummaryCard title="Total Pengeluaran" value={formatRupiah(totalExpense)} text="Bulan ini" color="red" icon="📉" />
-          <SummaryCard title="Sisa Budget" value={formatRupiah(remainingBudget)} text="Saldo yang masih tersedia" color="blue" icon="💳" />
+          <SummaryCard
+            title="Saldo Saat Ini"
+            value={formatRupiah(balance)}
+            text="Dari total pemasukan bulan ini"
+            color="purple"
+            icon="👛"
+          />
+
+          <SummaryCard
+            title="Total Pemasukan"
+            value={formatRupiah(totalIncome)}
+            text="Bulan ini"
+            color="green"
+            icon="📈"
+          />
+
+          <SummaryCard
+            title="Total Pengeluaran"
+            value={formatRupiah(totalExpense)}
+            text="Bulan ini"
+            color="red"
+            icon="📉"
+          />
+
+          <SummaryCard
+            title="Sisa Budget"
+            value={formatRupiah(remainingBudget)}
+            text="Saldo yang masih tersedia"
+            color="blue"
+            icon="💳"
+          />
         </div>
 
         <section className="panel">
@@ -996,18 +1225,26 @@ function Dashboard({
             </div>
 
             <div className="category-list">
-              {expenseByCategory.length === 0 && <p>Belum ada pengeluaran.</p>}
+              {expenseByCategory.length === 0 && (
+                <p>Belum ada pengeluaran.</p>
+              )}
 
               {expenseByCategory.map((item) => (
-                <div className="category-row" key={item.category}>
+                <div
+                  className="category-row"
+                  key={item.category}
+                >
                   <span>
                     <span
                       className="category-dot"
                       style={{
-                        background: categoryColors[item.category] || "#94a3b8",
+                        background:
+                          categoryColors[item.category] ||
+                          "#94a3b8",
                       }}
                     ></span>
-                    {getCategoryIcon(item.category)} {item.category}
+                    {getCategoryIcon(item.category)}{" "}
+                    {item.category}
                   </span>
 
                   <strong>{formatRupiah(item.total)}</strong>
@@ -1019,11 +1256,23 @@ function Dashboard({
 
         <section className="panel quick-actions">
           <h3>Aksi Cepat</h3>
+
           <div className="quick-grid">
-            <button onClick={() => setPage("income")}>➕ Tambah Pemasukan</button>
-            <button onClick={() => setPage("expense")}>➖ Tambah Pengeluaran</button>
-            <button onClick={() => setPage("budget")}>📅 Lihat Budget Plan</button>
-            <button onClick={() => setPage("wishlist")}>💜 Tambah Wishlist</button>
+            <button onClick={() => setPage("income")}>
+              ➕ Tambah Pemasukan
+            </button>
+
+            <button onClick={() => setPage("expense")}>
+              ➖ Tambah Pengeluaran
+            </button>
+
+            <button onClick={() => setPage("budget")}>
+              📅 Lihat Budget Plan
+            </button>
+
+            <button onClick={() => setPage("wishlist")}>
+              💜 Tambah Wishlist
+            </button>
           </div>
         </section>
 
@@ -1031,7 +1280,9 @@ function Dashboard({
           <div className="insight-card">
             <h3>⚠️ Deteksi Pengeluaran Impulsif</h3>
 
-            <p>Simulasikan barang yang ingin kamu beli sebelum checkout.</p>
+            <p>
+              Simulasikan barang yang ingin kamu beli sebelum checkout.
+            </p>
 
             <input
               type="text"
@@ -1046,23 +1297,29 @@ function Dashboard({
             />
 
             <input
-              type="number"
-              placeholder="Harga barang"
-              value={impulseForm.itemPrice}
+              type="text"
+              inputMode="numeric"
+              placeholder="Harga barang, contoh: 250.000"
+              value={formatNominalInput(impulseForm.itemPrice)}
               onChange={(e) =>
                 setImpulseForm({
                   ...impulseForm,
-                  itemPrice: e.target.value,
+                  itemPrice: getNominalDigits(e.target.value),
                 })
               }
             />
 
-            <button className="primary-btn" onClick={addImpulseItem}>
+            <button
+              className="primary-btn"
+              onClick={addImpulseItem}
+            >
               + Tambah ke Keranjang
             </button>
 
             <div className="impulse-cart">
-              {impulseCart.length === 0 && <p>Keranjang masih kosong.</p>}
+              {impulseCart.length === 0 && (
+                <p>Keranjang masih kosong.</p>
+              )}
 
               {impulseCart.map((item) => (
                 <div className="impulse-item" key={item.id}>
@@ -1083,22 +1340,27 @@ function Dashboard({
 
             <div className="impulse-result">
               <p>
-                <strong>Total keranjang:</strong><br />
+                <strong>Total keranjang:</strong>
+                <br />
                 {formatRupiah(totalImpulse)}
               </p>
 
               <p>
-                <strong>Sisa saldo:</strong><br />
+                <strong>Sisa saldo:</strong>
+                <br />
                 {formatRupiah(impulseRemaining)}
               </p>
 
               <p>
-                <strong>Status:</strong><br />
+                <strong>Status:</strong>
+                <br />
                 {impulseStatus}
               </p>
             </div>
 
-            <small>Ini hanya simulasi. Tidak mengurangi saldo dashboard.</small>
+            <small>
+              Ini hanya simulasi. Tidak mengurangi saldo dashboard.
+            </small>
           </div>
 
           <div className="insight-card">
@@ -1128,37 +1390,52 @@ function Dashboard({
               }
             />
 
-            <button className="primary-btn" onClick={addChallenge}>
+            <button
+              className="primary-btn"
+              onClick={addChallenge}
+            >
               + Tambah Challenge
             </button>
 
             <div className="challenge-list">
-              {challenges.length === 0 && <p>Belum ada challenge.</p>}
+              {challenges.length === 0 && (
+                <p>Belum ada challenge.</p>
+              )}
 
               {challenges.map((challenge) => {
                 const percent =
                   challenge.target > 0
-                    ? (challenge.progress / challenge.target) * 100
+                    ? (challenge.progress /
+                        challenge.target) *
+                      100
                     : 0;
 
-                const done = challenge.progress >= challenge.target;
+                const done =
+                  challenge.progress >= challenge.target;
 
                 return (
-                  <div className="challenge-box" key={challenge.id}>
+                  <div
+                    className="challenge-box"
+                    key={challenge.id}
+                  >
                     <strong>{challenge.title}</strong>
 
                     <p>
-                      Progress: {challenge.progress}/{challenge.target} hari
+                      Progress: {challenge.progress}/
+                      {challenge.target} hari
                     </p>
 
                     <div className="challenge-progress">
-                      <div style={{ width: `${percent}%` }}></div>
+                      <div
+                        style={{
+                          width: `${percent}%`,
+                        }}
+                      ></div>
                     </div>
 
                     <p>Status: {done ? "Selesai 🎉" : "Berjalan"}</p>
 
                     <div className="challenge-actions">
-
                       {!done && (
                         <button
                           className="challenge-icon-btn"
@@ -1190,9 +1467,7 @@ function Dashboard({
                       >
                         ✕
                       </button>
-
                     </div>
-
                   </div>
                 );
               })}
@@ -1203,13 +1478,11 @@ function Dashboard({
             <h3>🙂 Mood Spending Tracker</h3>
 
             <div className="mood-analysis">
-
               <h4>Mood paling sering:</h4>
+
               <p>
-                <p>
-                  Kamu paling sering mengeluarkan uang saat merasa{" "}
-                  <strong>{topMood.mood}</strong> ({topMood.percent}%)
-                </p>
+                Kamu paling sering mengeluarkan uang saat merasa{" "}
+                <strong>{topMood.mood}</strong> ({topMood.percent}%)
               </p>
 
               {topMood.mood === "Stres" && (
@@ -1252,7 +1525,6 @@ function Dashboard({
                   👍 Pengeluaranmu cukup stabil dan tidak terlalu dipengaruhi emosi.
                 </div>
               )}
-
             </div>
           </div>
         </section>
@@ -1260,23 +1532,36 @@ function Dashboard({
         <section className="panel">
           <div className="panel-header">
             <h3>Wishlist Kamu</h3>
-            <button className="link-btn" onClick={() => setPage("wishlist")}>
+
+            <button
+              className="link-btn"
+              onClick={() => setPage("wishlist")}
+            >
               Lihat Semua
             </button>
           </div>
 
           <div className="wishlist-preview">
             {wishlist.slice(0, 3).map((item) => {
-              const progress = Math.min((item.saved / item.price) * 100, 100);
+              const progress = Math.min(
+                (item.saved / item.price) * 100,
+                100
+              );
 
               return (
                 <div className="wishlist-mini" key={item.id}>
                   <span>🎯</span>
+
                   <div>
                     <strong>{item.name}</strong>
                     <p>{formatRupiah(item.price)}</p>
+
                     <div className="progress-bar">
-                      <div style={{ width: `${progress}%` }}></div>
+                      <div
+                        style={{
+                          width: `${progress}%`,
+                        }}
+                      ></div>
                     </div>
                   </div>
                 </div>
@@ -1287,21 +1572,136 @@ function Dashboard({
       </section>
 
       <aside className="rightbar">
+        {/* Kartu AI Linear Regression */}
         <section className="panel prediction-card">
-          <h3>Prediksi Akhir Bulan</h3>
+          <h3>Estimasi Pengeluaran Bulanan AI</h3>
 
-          <div className={`status-box ${prediction.className}`}>
-            <strong>{prediction.status}</strong>
-            <p>Berdasarkan pola pengeluaranmu, uangmu dianalisis sampai akhir bulan.</p>
-          </div>
+          <p>
+            Isi profil keuangan mahasiswa untuk mendapatkan estimasi
+            dari model Linear Regression.
+          </p>
 
-          <InfoRow label="Rata-rata pengeluaran per hari" value={formatRupiah(prediction.dailyAverageExpense)} />
-          <InfoRow label="Sisa hari bulan ini" value={`${prediction.remainingDays} hari`} />
-          <InfoRow label="Batas aman per hari" value={formatRupiah(prediction.dailySafeLimit)} />
+          <form
+            onSubmit={handleAiPrediction}
+            className="ai-prediction-form"
+          >
+            <label>Usia</label>
+            <input
+              type="number"
+              min="0"
+              step="1"
+              value={aiForm.age}
+              onChange={(e) =>
+                setAiForm({
+                  ...aiForm,
+                  age: e.target.value,
+                })
+              }
+              placeholder="Contoh: 20"
+            />
+
+            <label>Pendapatan bulanan (skala dataset)</label>
+            <input
+              type="number"
+              min="0"
+              step="any"
+              value={aiForm.monthly_income}
+              onChange={(e) =>
+                setAiForm({
+                  ...aiForm,
+                  monthly_income: e.target.value,
+                })
+              }
+              placeholder="Contoh: 2000"
+            />
+
+            <label>Bantuan keuangan (skala dataset)</label>
+            <input
+              type="number"
+              min="0"
+              step="any"
+              value={aiForm.financial_aid}
+              onChange={(e) =>
+                setAiForm({
+                  ...aiForm,
+                  financial_aid: e.target.value,
+                })
+              }
+              placeholder="Contoh: 500"
+            />
+
+            <label>Biaya kuliah (skala dataset)</label>
+            <input
+              type="number"
+              min="0"
+              step="any"
+              value={aiForm.tuition}
+              onChange={(e) =>
+                setAiForm({
+                  ...aiForm,
+                  tuition: e.target.value,
+                })
+              }
+              placeholder="Contoh: 1000"
+            />
+
+            <button
+              className="primary-btn"
+              type="submit"
+              disabled={aiLoading}
+            >
+              {aiLoading
+                ? "Menghitung..."
+                : "Hitung Estimasi AI"}
+            </button>
+          </form>
+
+          {aiError && (
+            <div className="status-box red" role="alert">
+              {aiError}
+            </div>
+          )}
+
+          {aiPrediction && (
+            <div className="status-box green" aria-live="polite">
+              <strong>Hasil estimasi model</strong>
+
+              <h2>
+                {Number(
+                  aiPrediction.estimated_monthly_expenses
+                ).toLocaleString("id-ID", {
+                  maximumFractionDigits: 2,
+                })}
+              </h2>
+
+              <p>
+                {aiPrediction.model} · {aiPrediction.algorithm}
+              </p>
+
+              {Number(
+                aiPrediction.estimated_monthly_expenses
+              ) < 0 && (
+                <p>
+                  Perhatian: model menghasilkan nilai negatif untuk
+                  input ini. Hasil tersebut tidak dapat dianggap
+                  sebagai pengeluaran yang valid. Coba periksa
+                  kembali skala input.
+                </p>
+              )}
+            </div>
+          )}
+
+          <small>
+            Catatan: masukkan angka dengan skala yang sama seperti
+            dataset Kaggle. Hasil bukan otomatis rupiah dan
+            merupakan estimasi eksperimental, bukan prediksi yang
+            dijamin akurat.
+          </small>
         </section>
 
         <section className="panel saving-card">
           <h3>Mode Anak Kost Hemat</h3>
+
           <div className="tip-box">
             <strong>Tips hemat untukmu:</strong>
             <p>{savingTip}</p>
@@ -1311,14 +1711,21 @@ function Dashboard({
         <section className="panel">
           <div className="panel-header">
             <h3>Transaksi Terbaru</h3>
-            <button className="link-btn" onClick={() => setPage("history")}>
+
+            <button
+              className="link-btn"
+              onClick={() => setPage("history")}
+            >
               Lihat Semua
             </button>
           </div>
 
           <div className="transaction-list">
             {transactions.slice(0, 5).map((item) => (
-              <div className="transaction-item" key={item.id}>
+              <div
+                className="transaction-item"
+                key={item.id}
+              >
                 <div className="transaction-icon">
                   {item.type === "income" ? "💵" : "🧾"}
                 </div>
@@ -1328,8 +1735,15 @@ function Dashboard({
                   <p>{item.category}</p>
                 </div>
 
-                <span className={item.type === "income" ? "amount income" : "amount expense"}>
-                  {item.type === "income" ? "+" : "-"}{formatRupiah(item.amount)}
+                <span
+                  className={
+                    item.type === "income"
+                      ? "amount income"
+                      : "amount expense"
+                  }
+                >
+                  {item.type === "income" ? "+" : "-"}
+                  {formatRupiah(item.amount)}
                 </span>
               </div>
             ))}
@@ -1349,7 +1763,6 @@ function SummaryCard({
 }) {
   return (
     <div className={`summary-card ${color}`}>
-
       <div className="summary-top">
         <p>{title}</p>
 
@@ -1359,9 +1772,7 @@ function SummaryCard({
       </div>
 
       <h3>{value}</h3>
-
       <span>{text}</span>
-
     </div>
   );
 }
@@ -1373,7 +1784,10 @@ function InsightCard({ title, icon, text, detail }) {
 
   return (
     <div className="insight-card">
-      <h3>{icon} {title}</h3>
+      <h3>
+        {icon} {title}
+      </h3>
+
       <p>{text}</p>
       <button onClick={showDetail}>Cek Detail</button>
     </div>
@@ -1389,75 +1803,130 @@ function InfoRow({ label, value }) {
   );
 }
 
-function IncomePage({ incomeForm, setIncomeForm, addIncome }) {
+function IncomePage({
+  incomeForm,
+  setIncomeForm,
+  addIncome,
+}) {
   return (
     <section className="form-page">
       <div className="form-card">
         <h2>Tambah Pemasukan</h2>
-        <p>Masukkan uang bulanan, gaji part time, atau pemasukan lain.</p>
+        <p>
+          Masukkan uang bulanan, gaji part time, atau pemasukan lain.
+        </p>
+
         <form onSubmit={addIncome}>
           <label>Nama pemasukan</label>
           <input
             value={incomeForm.name}
-            onChange={(e) => setIncomeForm({ ...incomeForm, name: e.target.value })}
+            onChange={(e) =>
+              setIncomeForm({
+                ...incomeForm,
+                name: e.target.value,
+              })
+            }
             placeholder="Contoh: Uang bulanan"
           />
 
           <label>Jumlah</label>
           <input
-            type="number"
-            value={incomeForm.amount}
-            onChange={(e) => setIncomeForm({ ...incomeForm, amount: e.target.value })}
-            placeholder="Contoh: 2000000"
+            type="text"
+            inputMode="numeric"
+            value={formatNominalInput(incomeForm.amount)}
+            onChange={(e) =>
+              setIncomeForm({
+                ...incomeForm,
+                amount: getNominalDigits(e.target.value),
+              })
+            }
+            placeholder="Contoh: 2.000.000"
           />
 
           <label>Tanggal</label>
           <input
             type="date"
             value={incomeForm.date}
-            onChange={(e) => setIncomeForm({ ...incomeForm, date: e.target.value })}
+            onChange={(e) =>
+              setIncomeForm({
+                ...incomeForm,
+                date: e.target.value,
+              })
+            }
           />
 
           <label>Catatan</label>
           <textarea
             value={incomeForm.note}
-            onChange={(e) => setIncomeForm({ ...incomeForm, note: e.target.value })}
+            onChange={(e) =>
+              setIncomeForm({
+                ...incomeForm,
+                note: e.target.value,
+              })
+            }
             placeholder="Catatan opsional"
           />
 
-          <button className="primary-btn">Simpan Pemasukan</button>
+          <button className="primary-btn">
+            Simpan Pemasukan
+          </button>
         </form>
       </div>
     </section>
   );
 }
 
-function ExpensePage({ expenseForm, setExpenseForm, addExpense, categories, moods }) {
+function ExpensePage({
+  expenseForm,
+  setExpenseForm,
+  addExpense,
+  categories,
+  moods,
+}) {
   return (
     <section className="form-page">
       <div className="form-card">
         <h2>Tambah Pengeluaran</h2>
-        <p>Catat pengeluaran harian agar budget tetap terkontrol.</p>
+        <p>
+          Catat pengeluaran harian agar budget tetap terkontrol.
+        </p>
+
         <form onSubmit={addExpense}>
           <label>Nama pengeluaran</label>
           <input
             value={expenseForm.name}
-            onChange={(e) => setExpenseForm({ ...expenseForm, name: e.target.value })}
+            onChange={(e) =>
+              setExpenseForm({
+                ...expenseForm,
+                name: e.target.value,
+              })
+            }
             placeholder="Contoh: Nasi Padang"
           />
 
           <label>Jumlah</label>
           <input
-            type="number"
-            value={expenseForm.amount}
-            onChange={(e) => setExpenseForm({ ...expenseForm, amount: e.target.value })}
-            placeholder="Contoh: 25000"
+            type="text"
+            inputMode="numeric"
+            value={formatNominalInput(expenseForm.amount)}
+            onChange={(e) =>
+              setExpenseForm({
+                ...expenseForm,
+                amount: getNominalDigits(e.target.value),
+              })
+            }
+            placeholder="Contoh: 25.000"
           />
 
           <label>Kategori</label>
           <select
             value={expenseForm.category}
-            onChange={(e) => setExpenseForm({ ...expenseForm, category: e.target.value })}
+            onChange={(e) =>
+              setExpenseForm({
+                ...expenseForm,
+                category: e.target.value,
+              })
+            }
           >
             {categories.map((category) => (
               <option key={category}>{category}</option>
@@ -1467,7 +1936,12 @@ function ExpensePage({ expenseForm, setExpenseForm, addExpense, categories, mood
           <label>Mood saat mengeluarkan uang</label>
           <select
             value={expenseForm.mood}
-            onChange={(e) => setExpenseForm({ ...expenseForm, mood: e.target.value })}
+            onChange={(e) =>
+              setExpenseForm({
+                ...expenseForm,
+                mood: e.target.value,
+              })
+            }
           >
             {moods.map((mood) => (
               <option key={mood}>{mood}</option>
@@ -1478,24 +1952,47 @@ function ExpensePage({ expenseForm, setExpenseForm, addExpense, categories, mood
           <input
             type="date"
             value={expenseForm.date}
-            onChange={(e) => setExpenseForm({ ...expenseForm, date: e.target.value })}
+            onChange={(e) =>
+              setExpenseForm({
+                ...expenseForm,
+                date: e.target.value,
+              })
+            }
           />
 
           <label>Catatan</label>
           <textarea
             value={expenseForm.note}
-            onChange={(e) => setExpenseForm({ ...expenseForm, note: e.target.value })}
+            onChange={(e) =>
+              setExpenseForm({
+                ...expenseForm,
+                note: e.target.value,
+              })
+            }
             placeholder="Catatan opsional"
           />
 
-          <button className="primary-btn">Simpan Pengeluaran</button>
+          <button className="primary-btn">
+            Simpan Pengeluaran
+          </button>
         </form>
       </div>
     </section>
   );
 }
 
-function BudgetPage({ budgets, budgetForm, setBudgetForm, addBudget, deleteBudget, categories, transactions, formatRupiah, editingBudget, setEditingBudget, }) {
+function BudgetPage({
+  budgets,
+  budgetForm,
+  setBudgetForm,
+  addBudget,
+  deleteBudget,
+  categories,
+  transactions,
+  formatRupiah,
+  editingBudget,
+  setEditingBudget,
+}) {
   return (
     <section className="page-section">
       <div className="page-title">
@@ -1506,11 +2003,17 @@ function BudgetPage({ budgets, budgetForm, setBudgetForm, addBudget, deleteBudge
       <div className="two-column">
         <div className="form-card small">
           <h3>Tambah atau Update Budget</h3>
+
           <form onSubmit={addBudget}>
             <label>Kategori</label>
             <select
               value={budgetForm.category}
-              onChange={(e) => setBudgetForm({ ...budgetForm, category: e.target.value })}
+              onChange={(e) =>
+                setBudgetForm({
+                  ...budgetForm,
+                  category: e.target.value,
+                })
+              }
             >
               {categories.map((category) => (
                 <option key={category}>{category}</option>
@@ -1519,35 +2022,73 @@ function BudgetPage({ budgets, budgetForm, setBudgetForm, addBudget, deleteBudge
 
             <label>Limit Budget</label>
             <input
-              type="number"
-              value={budgetForm.limit}
-              onChange={(e) => setBudgetForm({ ...budgetForm, limit: e.target.value })}
-              placeholder="Contoh: 800000"
+              type="text"
+              inputMode="numeric"
+              value={formatNominalInput(budgetForm.limit)}
+              onChange={(e) =>
+                setBudgetForm({
+                  ...budgetForm,
+                  limit: getNominalDigits(e.target.value),
+                })
+              }
+              placeholder="Contoh: 800.000"
             />
 
-            <button className="primary-btn">Simpan Budget</button>
+            <button className="primary-btn">
+              Simpan Budget
+            </button>
           </form>
         </div>
 
         <div className="panel">
           <h3>Daftar Budget</h3>
+
           <div className="budget-list">
             {budgets.map((budget) => {
               const used = transactions
-                .filter((item) => item.type === "expense" && item.category === budget.category)
-                .reduce((total, item) => total + item.amount, 0);
-              const percent = Math.min((used / budget.limit) * 100, 100);
+                .filter(
+                  (item) =>
+                    item.type === "expense" &&
+                    item.category === budget.category
+                )
+                .reduce(
+                  (total, item) =>
+                    total + item.amount,
+                  0
+                );
+
+              const percent = Math.min(
+                (used / budget.limit) * 100,
+                100
+              );
 
               return (
-                <div className="budget-item" key={budget.id}>
+                <div
+                  className="budget-item"
+                  key={budget.id}
+                >
                   <div>
                     <strong>{budget.category}</strong>
-                    <p>{formatRupiah(used)} dari {formatRupiah(budget.limit)}</p>
+                    <p>
+                      {formatRupiah(used)} dari{" "}
+                      {formatRupiah(budget.limit)}
+                    </p>
                   </div>
+
                   <div className="progress-bar wide">
-                    <div style={{ width: `${percent}%` }}></div>
+                    <div
+                      style={{
+                        width: `${percent}%`,
+                      }}
+                    ></div>
                   </div>
-                  {percent >= 80 && <span className="warning-text">Budget hampir habis</span>}
+
+                  {percent >= 80 && (
+                    <span className="warning-text">
+                      Budget hampir habis
+                    </span>
+                  )}
+
                   <button
                     type="button"
                     className="edit-budget-btn"
@@ -1585,68 +2126,128 @@ function BudgetPage({ budgets, budgetForm, setBudgetForm, addBudget, deleteBudge
   );
 }
 
-function WishlistPage({ wishlist, wishlistForm, setWishlistForm, addWishlist, deleteWishlist, formatRupiah }) {
+function WishlistPage({
+  wishlist,
+  wishlistForm,
+  setWishlistForm,
+  addWishlist,
+  deleteWishlist,
+  formatRupiah,
+}) {
   return (
     <section className="page-section">
       <div className="page-title">
         <h2>Wishlist</h2>
-        <p>Catat barang yang ingin dibeli agar lebih terencana.</p>
+        <p>
+          Catat barang yang ingin dibeli agar lebih terencana.
+        </p>
       </div>
 
       <div className="two-column">
         <div className="form-card small">
           <h3>Tambah Wishlist</h3>
+
           <form onSubmit={addWishlist}>
             <label>Nama barang</label>
             <input
               value={wishlistForm.name}
-              onChange={(e) => setWishlistForm({ ...wishlistForm, name: e.target.value })}
+              onChange={(e) =>
+                setWishlistForm({
+                  ...wishlistForm,
+                  name: e.target.value,
+                })
+              }
               placeholder="Contoh: Rice Cooker Mini"
             />
 
             <label>Harga barang</label>
             <input
-              type="number"
-              value={wishlistForm.price}
-              onChange={(e) => setWishlistForm({ ...wishlistForm, price: e.target.value })}
-              placeholder="Contoh: 250000"
+              type="text"
+              inputMode="numeric"
+              value={formatNominalInput(wishlistForm.price)}
+              onChange={(e) =>
+                setWishlistForm({
+                  ...wishlistForm,
+                  price: getNominalDigits(e.target.value),
+                })
+              }
+              placeholder="Contoh: 250.000"
             />
 
             <label>Uang yang sudah disiapkan</label>
             <input
-              type="number"
-              value={wishlistForm.saved}
-              onChange={(e) => setWishlistForm({ ...wishlistForm, saved: e.target.value })}
-              placeholder="Contoh: 50000"
+              type="text"
+              inputMode="numeric"
+              value={formatNominalInput(wishlistForm.saved)}
+              onChange={(e) =>
+                setWishlistForm({
+                  ...wishlistForm,
+                  saved: getNominalDigits(e.target.value),
+                })
+              }
+              placeholder="Contoh: 50.000"
             />
 
             <label>Prioritas</label>
             <select
               value={wishlistForm.priority}
-              onChange={(e) => setWishlistForm({ ...wishlistForm, priority: e.target.value })}
+              onChange={(e) =>
+                setWishlistForm({
+                  ...wishlistForm,
+                  priority: e.target.value,
+                })
+              }
             >
               <option>Kebutuhan</option>
               <option>Keinginan</option>
             </select>
 
-            <button className="primary-btn">Tambah Wishlist</button>
+            <button className="primary-btn">
+              Tambah Wishlist
+            </button>
           </form>
         </div>
 
         <div className="wishlist-grid-page">
           {wishlist.map((item) => {
-            const progress = Math.min((item.saved / item.price) * 100, 100);
+            const progress = Math.min(
+              (item.saved / item.price) * 100,
+              100
+            );
+
             return (
-              <div className="wishlist-card" key={item.id}>
-                <button className="delete-btn" onClick={() => deleteWishlist(item.id, item.firebaseId)}>×</button>
+              <div
+                className="wishlist-card"
+                key={item.id}
+              >
+                <button
+                  className="delete-btn"
+                  onClick={() =>
+                    deleteWishlist(
+                      item.id,
+                      item.firebaseId
+                    )
+                  }
+                >
+                  ×
+                </button>
+
                 <div className="wishlist-image">🎁</div>
                 <h3>{item.name}</h3>
                 <p>{item.priority}</p>
                 <strong>{formatRupiah(item.price)}</strong>
-                <span>Tabungan: {formatRupiah(item.saved)}</span>
+                <span>
+                  Tabungan: {formatRupiah(item.saved)}
+                </span>
+
                 <div className="progress-bar wide">
-                  <div style={{ width: `${progress}%` }}></div>
+                  <div
+                    style={{
+                      width: `${progress}%`,
+                    }}
+                  ></div>
                 </div>
+
                 <small>{Math.round(progress)}% terkumpul</small>
               </div>
             );
@@ -1657,7 +2258,11 @@ function WishlistPage({ wishlist, wishlistForm, setWishlistForm, addWishlist, de
   );
 }
 
-function HistoryPage({ transactions, deleteTransaction, formatRupiah }) {
+function HistoryPage({
+  transactions,
+  deleteTransaction,
+  formatRupiah,
+}) {
   const [filter, setFilter] = useState("all");
 
   const filtered = transactions.filter((item) => {
@@ -1669,14 +2274,39 @@ function HistoryPage({ transactions, deleteTransaction, formatRupiah }) {
     <section className="page-section">
       <div className="page-title">
         <h2>Riwayat Transaksi</h2>
-        <p>Lihat semua pemasukan dan pengeluaran kamu.</p>
+        <p>
+          Lihat semua pemasukan dan pengeluaran kamu.
+        </p>
       </div>
 
       <div className="panel">
         <div className="filter-row">
-          <button className={filter === "all" ? "active-filter" : ""} onClick={() => setFilter("all")}>Semua</button>
-          <button className={filter === "income" ? "active-filter" : ""} onClick={() => setFilter("income")}>Pemasukan</button>
-          <button className={filter === "expense" ? "active-filter" : ""} onClick={() => setFilter("expense")}>Pengeluaran</button>
+          <button
+            className={
+              filter === "all" ? "active-filter" : ""
+            }
+            onClick={() => setFilter("all")}
+          >
+            Semua
+          </button>
+
+          <button
+            className={
+              filter === "income" ? "active-filter" : ""
+            }
+            onClick={() => setFilter("income")}
+          >
+            Pemasukan
+          </button>
+
+          <button
+            className={
+              filter === "expense" ? "active-filter" : ""
+            }
+            onClick={() => setFilter("expense")}
+          >
+            Pengeluaran
+          </button>
         </div>
 
         <div className="table-wrapper">
@@ -1691,6 +2321,7 @@ function HistoryPage({ transactions, deleteTransaction, formatRupiah }) {
                 <th>Aksi</th>
               </tr>
             </thead>
+
             <tbody>
               {filtered.map((item) => (
                 <tr key={item.id}>
@@ -1698,11 +2329,25 @@ function HistoryPage({ transactions, deleteTransaction, formatRupiah }) {
                   <td>{item.name}</td>
                   <td>{item.category}</td>
                   <td>{item.mood}</td>
-                  <td className={item.type === "income" ? "income" : "expense"}>
-                    {item.type === "income" ? "+" : "-"}{formatRupiah(item.amount)}
+
+                  <td
+                    className={
+                      item.type === "income"
+                        ? "income"
+                        : "expense"
+                    }
+                  >
+                    {item.type === "income" ? "+" : "-"}
+                    {formatRupiah(item.amount)}
                   </td>
+
                   <td>
-                    <button className="table-delete" onClick={() => deleteTransaction(item)}>Hapus</button>
+                    <button
+                      className="table-delete"
+                      onClick={() => deleteTransaction(item)}
+                    >
+                      Hapus
+                    </button>
                   </td>
                 </tr>
               ))}
@@ -1724,6 +2369,7 @@ const categoryColors = {
   Laundry: "#c084fc",
   Lainnya: "#94a3b8",
 };
+
 function getCategoryIcon(category) {
   const icons = {
     "Makan & Minum": "🍽️",
