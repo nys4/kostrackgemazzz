@@ -274,7 +274,7 @@ export default function App() {
 
     try {
       const response = await fetch(
-        "http://127.0.0.1:5000/predict",
+        "https://kostrackgemazzz-production.up.railway.app/predict",
         {
           method: "POST",
           headers: {
@@ -296,7 +296,7 @@ export default function App() {
     } catch (error) {
       setAiError(
         error.message.includes("Failed to fetch")
-          ? "Tidak dapat terhubung ke API. Pastikan Flask berjalan di http://127.0.0.1:5000."
+          ? "Tidak dapat terhubung ke server AI KostTrack. Coba beberapa saat lagi."
           : error.message
       );
     } finally {
